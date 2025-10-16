@@ -1,0 +1,246 @@
+---
+title: "RealTime Chat — Scalable WebSocket Server"
+slug: "realtime-chat"
+year: 2024
+featured: true
+tags: ["nodejs", "websockets", "redis", "docker", "kubernetes"]
+repoUrl: "https://github.com/Nishanth-kalluri/realtime-chat"
+excerpt: "A horizontally scalable chat application handling 50,000+ concurrent connections using WebSockets and Redis pub/sub."
+---
+
+## Overview
+
+RealTime Chat is a production-ready chat system built to handle massive scale. It demonstrates how to build WebSocket applications that scale horizontally across multiple servers while maintaining real-time message delivery.
+
+## Architecture
+
+### High-Level Design
+
+```
+┌─────────┐     ┌─────────┐     ┌─────────┐
+│ Client  │────▶│  Load   │────▶│ WS      │
+│ (WS)    │     │ Balancer│     │ Server  │
+└─────────┘     └─────────┘     │ (Node)  │
+                                 └────┬────┘
+                                      │
+                          ┌───────────┼───────────┐
+                          │                       │
+                     ┌────▼────┐           ┌──────▼──────┐
+                     │  Redis  │           │  Postgres   │
+                     │ Pub/Sub │           │  (Messages) │
+                     └─────────┘           └─────────────┘
+```
+
+### Key Components
+
+**1. WebSocket Server (Node.js + Socket.io)**
+
+Handles client connections and real-time communication:
+
+```typescript
+io.on('connection', (socket) => {
+  const userId = socket.handshake.auth.userId
+  
+  // Join user's rooms
+  socket.join(`user:${userId}`)
+  
+  socket.on('message', async (data) => {
+    const { roomId, content } = data
+    
+    // Persist to database
+    const message = await db.message.create({
+      data: { roomId, userId, content }
+    })
+    
+    // Broadcast via Redis pub/sub
+    await redis.publish(`room:${roomId}`, JSON.stringify(message))
+  })
+})
+```
+
+**2. Redis Pub/Sub**
+
+Enables message delivery across multiple server instances:
+
+```typescript
+// Subscribe to room messages
+redisClient.subscribe(`room:${roomId}`)
+
+redisClient.on('message', (channel, message) => {
+  const data = JSON.parse(message)
+  
+  // Emit to connected clients
+  io.to(channel).emit('message', data)
+})
+```
+
+**3. PostgreSQL**
+
+Stores message history, user data, and room metadata.
+
+## Scaling Challenges
+
+### Challenge 1: Session Affinity
+
+WebSocket connections are stateful. Users must reconnect to the same server.
+
+**Solution**: Use Redis to track which server each user is connected to:
+
+```typescript
+await redis.hset('user-connections', userId, serverId)
+```
+
+### Challenge 2: Message Ordering
+
+Messages from different servers can arrive out of order.
+
+**Solution**: Add timestamps and sequence numbers:
+
+```typescript
+const message = {
+  id: generateId(),
+  timestamp: Date.now(),
+  sequence: await redis.incr(`seq:${roomId}`),
+  content
+}
+```
+
+### Challenge 3: Presence Detection
+
+Detecting when users go online/offline across servers.
+
+**Solution**: Heartbeat mechanism with Redis:
+
+```typescript
+setInterval(async () => {
+  await redis.setex(`presence:${userId}`, 30, serverId)
+}, 10000)
+
+// Check presence
+const isOnline = await redis.exists(`presence:${userId}`)
+```
+
+## Performance Optimizations
+
+### 1. Connection Pooling
+
+Reuse database connections:
+
+```typescript
+const pool = new Pool({
+  max: 20,
+  min: 5,
+  idleTimeoutMillis: 30000
+})
+```
+
+### 2. Message Batching
+
+Batch multiple messages for efficiency:
+
+```typescript
+const batch = []
+socket.on('message', (msg) => {
+  batch.push(msg)
+})
+
+setInterval(async () => {
+  if (batch.length > 0) {
+    await db.message.createMany({ data: batch })
+    batch.length = 0
+  }
+}, 100)
+```
+
+### 3. Lazy Loading
+
+Load message history on demand:
+
+```typescript
+socket.on('load-history', async ({ roomId, before }) => {
+  const messages = await db.message.findMany({
+    where: { roomId, createdAt: { lt: before } },
+    orderBy: { createdAt: 'desc' },
+    take: 50
+  })
+  
+  socket.emit('history', messages)
+})
+```
+
+## Deployment
+
+### Kubernetes Configuration
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chat-server
+spec:
+  replicas: 5
+  selector:
+    matchLabels:
+      app: chat-server
+  template:
+    spec:
+      containers:
+      - name: chat-server
+        image: chat-server:latest
+        ports:
+        - containerPort: 3000
+        env:
+        - name: REDIS_URL
+          value: redis://redis:6379
+```
+
+### Load Balancing
+
+Using NGINX with sticky sessions:
+
+```nginx
+upstream chat_backend {
+    ip_hash;
+    server server1:3000;
+    server server2:3000;
+    server server3:3000;
+}
+```
+
+## Monitoring
+
+Track critical metrics:
+
+- **Active connections** per server
+- **Message throughput** (messages/second)
+- **Redis pub/sub latency**
+- **WebSocket handshake failures**
+
+Using Prometheus + Grafana for visualization.
+
+## Results
+
+In production:
+
+- **50,000+** concurrent connections
+- **< 100ms** message delivery latency
+- **99.9%** uptime
+- **5 server instances** handling all traffic
+
+## Key Learnings
+
+1. **Stateless design**: Store session state in Redis, not server memory
+2. **Horizontal scaling**: Design for multiple instances from day one
+3. **Graceful degradation**: Handle Redis failures without crashing
+4. **Monitor everything**: Real-time metrics are critical for debugging
+
+## Tech Stack
+
+**Backend**: Node.js, Socket.io, Express  
+**Database**: PostgreSQL, Redis  
+**Infrastructure**: Docker, Kubernetes, NGINX  
+**Monitoring**: Prometheus, Grafana
+
+---
+
+This project demonstrates enterprise-grade WebSocket architecture. Perfect reference for building real-time features at scale!

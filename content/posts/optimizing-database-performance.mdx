@@ -1,0 +1,86 @@
+---
+title: "Optimizing Database Performance: A Practical Guide"
+slug: "optimizing-database-performance"
+date: "2024-12-20"
+tags: ["databases", "postgresql", "performance"]
+excerpt: "How I reduced API response times by 60% through strategic database optimization."
+---
+
+Database performance can make or break an application. Slow queries lead to poor user experience and wasted resources. Here's how I optimized our PostgreSQL database to handle 10x more traffic.
+
+## The Problem
+
+Our API was struggling:
+- Average response time: 800ms
+- P95 latency: 2.5 seconds
+- Database CPU consistently at 80%+
+
+## The Solution
+
+### 1. Identify Slow Queries
+
+First, enable query logging in PostgreSQL:
+
+```sql
+ALTER DATABASE myapp SET log_min_duration_statement = 100;
+```
+
+This logs all queries taking more than 100ms. Analyze with `pg_stat_statements`.
+
+### 2. Add Strategic Indexes
+
+We found queries scanning millions of rows. Adding indexes made a huge difference:
+
+```sql
+-- Before: 1200ms
+-- After: 15ms
+CREATE INDEX idx_users_email ON users(email);
+CREATE INDEX idx_orders_user_created ON orders(user_id, created_at DESC);
+```
+
+### 3. Use Connection Pooling
+
+Instead of opening a new connection per request, we implemented PgBouncer:
+
+```ini
+[databases]
+myapp = host=localhost port=5432 dbname=myapp
+
+[pgbouncer]
+pool_mode = transaction
+max_client_conn = 1000
+default_pool_size = 25
+```
+
+### 4. Implement Caching
+
+We added Redis for frequently accessed data:
+
+```typescript
+async function getUser(id: string) {
+  const cached = await redis.get(`user:${id}`)
+  if (cached) return JSON.parse(cached)
+
+  const user = await db.users.findUnique({ where: { id } })
+  await redis.setex(`user:${id}`, 3600, JSON.stringify(user))
+  
+  return user
+}
+```
+
+## Results
+
+After implementing these optimizations:
+
+- Average response time: **320ms** (60% reduction)
+- P95 latency: **600ms** (76% reduction)
+- Database CPU: **35%** average
+
+## Key Takeaways
+
+1. **Measure first**: Use tools like `EXPLAIN ANALYZE`
+2. **Index strategically**: Not all columns need indexes
+3. **Cache wisely**: Cache frequently accessed, rarely changed data
+4. **Monitor continuously**: Performance degrades over time
+
+Database optimization is an ongoing process. Keep measuring, keep improving!
